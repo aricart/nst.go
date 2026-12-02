@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,7 +19,15 @@ type ExternalNatsServer struct {
 	t       testing.TB
 	Process *exec.Cmd
 	Connections
+	// logs tracks the goroutines forwarding process output to t
+	logs sync.WaitGroup
+	// done is closed once output is drained and the process is reaped
+	done chan struct{}
+	once sync.Once
 }
+
+// shutdownTimeout max time Shutdown waits for the process to exit
+const shutdownTimeout = 10 * time.Second
 
 type Ports struct {
 	Nats       []string `json:"nats,omitempty"`
@@ -66,25 +75,40 @@ func StartExternalProcessWithConfig(t testing.TB, fp string) *ExternalNatsServer
 		t.Fatal(err)
 	}
 
-	go func() {
-		_ = process.Wait()
-	}()
+	es := &ExternalNatsServer{
+		t:           t,
+		Process:     process,
+		Connections: Connections{t: t},
+		done:        make(chan struct{}),
+	}
 
 	if wantsLog {
-		go func() {
-			scanner := bufio.NewScanner(stdout)
-			for scanner.Scan() {
-				t.Logf("%s\n", scanner.Text())
-			}
-		}()
-
-		go func() {
-			scanner := bufio.NewScanner(stderr)
-			for scanner.Scan() {
-				t.Logf("%s\n", scanner.Text())
-			}
-		}()
+		for _, r := range []io.Reader{stdout, stderr} {
+			es.logs.Add(1)
+			go func(r io.Reader) {
+				defer es.logs.Done()
+				scanner := bufio.NewScanner(r)
+				for scanner.Scan() {
+					t.Logf("%s\n", scanner.Text())
+				}
+				// line too long for the scanner - drain so the
+				// process doesn't block on a full pipe
+				_, _ = io.Copy(io.Discard, r)
+			}(r)
+		}
 	}
+
+	go func() {
+		// pipes hit eof when the process exits - wait must not be
+		// called before all reads from the pipes complete
+		es.logs.Wait()
+		_ = process.Wait()
+		close(es.done)
+	}()
+
+	// safety net for callers that forget to shutdown, also makes sure
+	// nothing logs to t after the test completes
+	t.Cleanup(es.Shutdown)
 
 	portsFile := filepath.Join(portsFileDir, fmt.Sprintf("nats-server_%d.ports", process.Process.Pid))
 	start := time.Now()
@@ -111,18 +135,26 @@ func StartExternalProcessWithConfig(t testing.TB, fp string) *ExternalNatsServer
 		return nil
 	}
 
-	return &ExternalNatsServer{t: t, Process: process, Connections: Connections{
-		t: t,
-		ConnectionPorts: ConnectionPorts{
-			Nats:       ports.Nats,
-			WebSocket:  ports.WebSocket,
-			Cluster:    ports.Cluster,
-			Monitoring: ports.Monitoring,
-		},
-	}}
+	es.ConnectionPorts = ConnectionPorts{
+		Nats:       ports.Nats,
+		WebSocket:  ports.WebSocket,
+		Cluster:    ports.Cluster,
+		Monitoring: ports.Monitoring,
+	}
+	return es
 }
 
+// Shutdown closes tracked connections, kills the process and waits for it
+// to exit and for its output to be drained. After it returns nothing logs
+// to t. It is safe to call multiple times.
 func (es *ExternalNatsServer) Shutdown() {
-	es.Connections.Shutdown()
-	_ = es.Process.Process.Kill()
+	es.once.Do(func() {
+		es.Connections.Shutdown()
+		_ = es.Process.Process.Kill()
+		select {
+		case <-es.done:
+		case <-time.After(shutdownTimeout):
+			es.t.Logf("nats-server (pid %d) didn't exit after %v", es.Process.Process.Pid, shutdownTimeout)
+		}
+	})
 }
