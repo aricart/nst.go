@@ -49,6 +49,9 @@ type Conf struct {
 	MonitoringPort  int           `json:"http,omitempty"`
 	Cluster         *Cluster      `json:"cluster,omitempty"`
 	MaxPending      int           `json:"max_pending,omitempty"`
+	// AllowedAlgorithms restricts the key algorithms the server accepts, using
+	// the jwt algorithm names, such as "ed25519" or "ML-DSA-44"
+	AllowedAlgorithms []string `json:"allowed_algorithms,omitempty"`
 }
 
 type WebSocket struct {
@@ -229,7 +232,7 @@ type AccountJetStream struct {
 	Enabled            bool   `json:"-"`
 	MaxMemory          uint64 `json:"max_memory,omitempty"`
 	MaxStore           uint64 `json:"max_store,omitempty"`
-	MaxStreams          int    `json:"max_streams,omitempty"`
+	MaxStreams         int    `json:"max_streams,omitempty"`
 	MaxConsumers       int    `json:"max_consumers,omitempty"`
 	MaxBytesRequired   bool   `json:"max_bytes_required,omitempty"`
 	MemMaxStreamBytes  int64  `json:"mem_max_stream_bytes,omitempty"`

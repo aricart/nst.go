@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -875,4 +876,32 @@ func TestTokenAuth(t *testing.T) {
 
 	_, err := ns.MaybeConnect(nats.UserInfo("hello", "world"))
 	require.Error(t, err)
+}
+
+func TestAllowedAlgorithms(t *testing.T) {
+	for _, algs := range [][]string{{"ed25519"}, {"ML-DSA-44"}, {"ed25519", "ML-DSA-44"}} {
+		t.Run(strings.Join(algs, ","), func(t *testing.T) {
+			td := NewTestDir(t, "", "")
+			defer td.Cleanup()
+
+			var conf Conf
+			conf.MonitoringPort = -1
+			conf.AllowedAlgorithms = algs
+
+			ns := NewNatsServer(td, &Options{ConfigFile: td.WriteFile("server.conf", conf.Marshal(t))})
+			defer ns.Shutdown()
+
+			ports := ns.(*ExternalNatsServer).Monitoring
+			require.NotEmpty(t, ports)
+			r, err := http.Get(ports[0] + "/varz")
+			require.NoError(t, err)
+			defer func() { _ = r.Body.Close() }()
+			var varz struct {
+				AllowedAlgorithms []string `json:"allowed_algorithms"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&varz))
+			// the server adds aliases, such as ed25519-nkey for ed25519
+			require.Subset(t, varz.AllowedAlgorithms, algs)
+		})
+	}
 }
